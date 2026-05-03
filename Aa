@@ -1,0 +1,1033 @@
+local Players = game:GetService("Players")
+local PathfindingService = game:GetService("PathfindingService")
+local UserInputService = game:GetService("UserInputService")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local RunService = game:GetService("RunService")
+local TweenService = game:GetService("TweenService")
+local player = Players.LocalPlayer
+local StarterGui = game:GetService("StarterGui")
+local character = player.Character or player.CharacterAdded:Wait()
+local humanoidRootPart = character:WaitForChild("HumanoidRootPart")
+
+local InstaSteal = {
+    Radius = 9,
+    Connection = nil
+}
+
+local AnimalsData = {}
+pcall(function()
+    AnimalsData = require(ReplicatedStorage:WaitForChild("Datas"):WaitForChild("Animals"))
+end)
+
+local allAnimalsCache = {}
+local PromptMemoryCache = {}
+local InternalStealCache = {}
+local IsStealing = false
+
+local function block(plr)
+	if not plr or plr == player then return end
+	pcall(function()
+		StarterGui:SetCore("PromptBlockPlayer", plr)
+	end)
+end
+local isMobile = UserInputService.TouchEnabled and not UserInputService.KeyboardEnabled
+
+local waypoints = {}
+local isPlaying = false
+local bestPetModel = nil
+local selectedPetModel = nil
+
+local playerBaseModel = nil
+local playerBaseCached = false
+
+local spawnerHeight = nil
+
+local detectedPets = {}
+
+local originalSizes = {}
+
+local function crunchBody()
+	for _, part in ipairs(character:GetDescendants()) do
+		if part:IsA("BasePart") and part ~= humanoidRootPart then
+			originalSizes[part] = part.Size
+			part.Size = Vector3.new(0.1, 0.1, 0.1)
+		end
+	end
+end
+
+local function restoreBody()
+	for part, originalSize in pairs(originalSizes) do
+		if part and part.Parent then
+			part.Size = originalSize
+		end
+	end
+	originalSizes = {}
+end
+
+local greenPartsCache = {}
+local greenPartsCacheTime = 0
+
+local function findClosestGreenPart(fromPosition)
+	if tick() - greenPartsCacheTime > 5 then
+		greenPartsCache = {}
+		for _, obj in ipairs(workspace:GetDescendants()) do
+			if obj:IsA("BasePart") then
+				local color = obj.Color
+				if math.floor(color.R * 255) == 0 and math.floor(color.G * 255) == 195 and math.floor(color.B * 255) == 0 then
+					table.insert(greenPartsCache, obj)
+				end
+			end
+		end
+		greenPartsCacheTime = tick()
+	end
+	
+	local closestPart = nil
+	local closestDistance = math.huge
+	
+	for _, obj in ipairs(greenPartsCache) do
+		if obj and obj.Parent then
+			local distance = (obj.Position - fromPosition).Magnitude
+			if distance < closestDistance then
+				closestDistance = distance
+				closestPart = obj
+			end
+		end
+	end
+	
+	return closestPart
+end
+
+local function checkObstacleAbove(fromPosition, maxDistance)
+	maxDistance = maxDistance or 50
+	
+	local raycastParams = RaycastParams.new()
+	raycastParams.FilterType = Enum.RaycastFilterType.Exclude
+	raycastParams.FilterDescendantsInstances = {character}
+	
+	local rayDirection = Vector3.new(0, maxDistance, 0)
+	local raycastResult = workspace:Raycast(fromPosition, rayDirection, raycastParams)
+	
+	if raycastResult then
+		return true, raycastResult.Position, raycastResult.Distance
+	end
+	
+	return false, nil, nil
+end
+
+local screenGui = Instance.new("ScreenGui")
+screenGui.Name = "VsterCarpetTPGui"
+screenGui.ResetOnSpawn = false
+screenGui.Parent = player:WaitForChild("PlayerGui")
+
+local mainFrame = Instance.new("Frame")
+mainFrame.Name = "MainFrame"
+if isMobile then
+	mainFrame.Size = UDim2.new(0, 220, 0, 350)
+	mainFrame.Position = UDim2.new(0.5, -110, 0, 10)
+else
+	mainFrame.Size = UDim2.new(0, 280, 0, 450)
+	mainFrame.Position = UDim2.new(1, -300, 0, 20)
+end
+mainFrame.BackgroundColor3 = Color3.fromRGB(0, 0, 0)
+mainFrame.BorderSizePixel = 0
+mainFrame.Parent = screenGui
+
+local corner = Instance.new("UICorner")
+corner.CornerRadius = UDim.new(0, 8)
+corner.Parent = mainFrame
+
+local titleBar = Instance.new("Frame")
+titleBar.Name = "TitleBar"
+titleBar.Size = UDim2.new(1, 0, 0, isMobile and 45 or 50)
+titleBar.BackgroundColor3 = Color3.fromRGB(15, 15, 15)
+titleBar.BorderSizePixel = 0
+titleBar.Parent = mainFrame
+
+local titleCorner = Instance.new("UICorner")
+titleCorner.CornerRadius = UDim.new(0, 8)
+titleCorner.Parent = titleBar
+
+local titleLabel = Instance.new("TextLabel")
+titleLabel.Name = "TitleLabel"
+titleLabel.Size = UDim2.new(1, -10, 0, isMobile and 25 or 30)
+titleLabel.Position = UDim2.new(0, 10, 0, isMobile and 2 or 5)
+titleLabel.BackgroundTransparency = 1
+titleLabel.Text = "HUGO’S SCRIPT"
+titleLabel.TextColor3 = Color3.fromRGB(255, 255, 255)
+titleLabel.TextSize = isMobile and 14 or 18
+titleLabel.Font = Enum.Font.GothamBold
+titleLabel.TextXAlignment = Enum.TextXAlignment.Left
+titleLabel.Parent = titleBar
+
+local subTitleLabel = Instance.new("TextLabel")
+subTitleLabel.Name = "SubTitleLabel"
+subTitleLabel.Size = UDim2.new(1, -10, 0, isMobile and 12 or 15)
+subTitleLabel.Position = UDim2.new(0, 10, 0, isMobile and 24 or 32)
+subTitleLabel.BackgroundTransparency = 1
+subTitleLabel.Text = "by haleyy68z"
+subTitleLabel.TextColor3 = Color3.fromRGB(200, 200, 200)
+subTitleLabel.TextSize = isMobile and 9 or 11
+subTitleLabel.Font = Enum.Font.Gotham
+subTitleLabel.TextXAlignment = Enum.TextXAlignment.Left
+subTitleLabel.Parent = titleBar
+
+local targetFrame = Instance.new("Frame")
+targetFrame.Name = "TargetFrame"
+targetFrame.Size = UDim2.new(1, -20, 0, isMobile and 40 or 50)
+targetFrame.Position = UDim2.new(0, 10, 0, isMobile and 50 or 60)
+targetFrame.BackgroundColor3 = Color3.fromRGB(10, 10, 10)
+targetFrame.BorderSizePixel = 0
+targetFrame.Parent = mainFrame
+
+local targetCorner = Instance.new("UICorner")
+targetCorner.CornerRadius = UDim.new(0, 6)
+targetCorner.Parent = targetFrame
+
+local targetTitle = Instance.new("TextLabel")
+targetTitle.Size = UDim2.new(1, -10, 0, isMobile and 15 or 18)
+targetTitle.Position = UDim2.new(0, 5, 0, 3)
+targetTitle.BackgroundTransparency = 1
+targetTitle.Text = "Current Target:"
+targetTitle.TextColor3 = Color3.fromRGB(150, 150, 155)
+targetTitle.TextSize = isMobile and 9 or 11
+targetTitle.Font = Enum.Font.Gotham
+targetTitle.TextXAlignment = Enum.TextXAlignment.Left
+targetTitle.Parent = targetFrame
+
+local targetLabel = Instance.new("TextLabel")
+targetLabel.Name = "TargetLabel"
+targetLabel.Size = UDim2.new(1, -10, 0, isMobile and 20 or 24)
+targetLabel.Position = UDim2.new(0, 5, 0, isMobile and 18 or 23)
+targetLabel.BackgroundTransparency = 1
+targetLabel.Text = "None Selected"
+targetLabel.TextColor3 = Color3.fromRGB(255, 215, 85)
+targetLabel.TextSize = isMobile and 10 or 13
+targetLabel.Font = Enum.Font.GothamBold
+targetLabel.TextXAlignment = Enum.TextXAlignment.Left
+targetLabel.TextTruncate = Enum.TextTruncate.AtEnd
+targetLabel.Parent = targetFrame
+
+local tpButton = Instance.new("TextButton")
+tpButton.Name = "TpButton"
+tpButton.Size = UDim2.new(1, -20, 0, isMobile and 30 or 35)
+tpButton.Position = UDim2.new(0, 10, 0, isMobile and 95 or 115)
+tpButton.BackgroundColor3 = Color3.fromRGB(20, 20, 20)
+tpButton.BorderSizePixel = 0
+tpButton.Text = isMobile and "Teleport (F)" or "Teleport to Target (F)"
+tpButton.TextColor3 = Color3.fromRGB(255, 255, 255)
+tpButton.TextSize = isMobile and 11 or 13
+tpButton.Font = Enum.Font.GothamBold
+tpButton.AutoButtonColor = false
+tpButton.Parent = mainFrame
+
+local tpCorner = Instance.new("UICorner")
+tpCorner.CornerRadius = UDim.new(0, 6)
+tpCorner.Parent = tpButton
+
+local scrollFrame = Instance.new("ScrollingFrame")
+scrollFrame.Name = "PetList"
+scrollFrame.Size = UDim2.new(1, -20, 1, isMobile and -140 or -170)
+scrollFrame.Position = UDim2.new(0, 10, 0, isMobile and 130 or 160)
+scrollFrame.BackgroundColor3 = Color3.fromRGB(10, 10, 10)
+scrollFrame.BorderSizePixel = 0
+scrollFrame.ScrollBarThickness = isMobile and 4 or 6
+scrollFrame.ScrollBarImageColor3 = Color3.fromRGB(40, 40, 40)
+scrollFrame.CanvasSize = UDim2.new(0, 0, 0, 0)
+scrollFrame.Parent = mainFrame
+
+local scrollCorner = Instance.new("UICorner")
+scrollCorner.CornerRadius = UDim.new(0, 6)
+scrollCorner.Parent = scrollFrame
+
+local listLayout = Instance.new("UIListLayout")
+listLayout.Padding = UDim.new(0, isMobile and 3 or 5)
+listLayout.SortOrder = Enum.SortOrder.LayoutOrder
+listLayout.Parent = scrollFrame
+
+local dragging = false
+local dragInput, dragStart, startPos
+
+local function update(input)
+	local delta = input.Position - dragStart
+	mainFrame.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + delta.X, startPos.Y.Scale, startPos.Y.Offset + delta.Y)
+end
+
+titleBar.InputBegan:Connect(function(input)
+	if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+		dragging = true
+		dragStart = input.Position
+		startPos = mainFrame.Position
+		
+		input.Changed:Connect(function()
+			if input.UserInputState == Enum.UserInputState.End then
+				dragging = false
+			end
+		end)
+	end
+end)
+
+titleBar.InputChanged:Connect(function(input)
+	if input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch then
+		dragInput = input
+	end
+end)
+
+UserInputService.InputChanged:Connect(function(input)
+	if input == dragInput and dragging then
+		update(input)
+	end
+end)
+
+local function parseMoney(text)
+	text = string.lower(text or "")
+	local num = tonumber(text:match("[%d%.]+")) or 0
+	if text:find("k") then
+		num *= 1e3
+	elseif text:find("m") then
+		num *= 1e6
+	elseif text:find("b") then
+		num *= 1e9
+	elseif text:find("t") then
+		num *= 1e12
+	end
+	return num
+end
+
+local function formatMoney(value)
+	if value >= 1e12 then
+		return string.format("$%.2fT/s", value / 1e12)
+	elseif value >= 1e9 then
+		return string.format("$%.2fB/s", value / 1e9)
+	elseif value >= 1e6 then
+		return string.format("$%.2fM/s", value / 1e6)
+	elseif value >= 1e3 then
+		return string.format("$%.2fK/s", value / 1e3)
+	else
+		return string.format("$%.2f/s", value)
+	end
+end
+
+local billboardCache = nil
+local billboardCacheTime = 0
+
+local function findBaseBillboard()
+	if tick() - billboardCacheTime < 30 and billboardCache then
+		return billboardCache
+	end
+	
+	local visibleBillboards = {}
+	for _, obj in ipairs(workspace:GetDescendants()) do
+		if obj:IsA("BillboardGui") and obj.Enabled then
+			for _, child in ipairs(obj:GetDescendants()) do
+				if child:IsA("TextLabel") and child.Visible then
+					if string.upper(child.Text) == "YOUR BASE" and child.TextTransparency < 1 then
+						table.insert(visibleBillboards, obj)
+					end
+				end
+			end
+		end
+	end
+	
+	if #visibleBillboards > 1 and player.Character then
+		local root = player.Character:FindFirstChild("HumanoidRootPart")
+		if root then
+			local closest, closestDist
+			for _, billboard in ipairs(visibleBillboards) do
+				local pos
+				if billboard.Parent and billboard.Parent:IsA("BasePart") then
+					pos = billboard.Parent.Position
+				elseif billboard.Parent and billboard.Parent:IsA("Model") then
+					local part = billboard.Parent:FindFirstChildWhichIsA("BasePart", true)
+					if part then
+						pos = part.Position
+					end
+				end
+				
+				if pos then
+					local dist = (pos - root.Position).Magnitude
+					if not closest or dist < closestDist then
+						closestDist = dist
+						closest = billboard
+					end
+				end
+			end
+			
+			if closest then
+				billboardCache = closest
+				billboardCacheTime = tick()
+				return closest
+			end
+		end
+	end
+	
+	if visibleBillboards[1] then
+		billboardCache = visibleBillboards[1]
+		billboardCacheTime = tick()
+	end
+	
+	return visibleBillboards[1]
+end
+
+local function findPlayerBase()
+	if playerBaseCached then return end
+	
+	local billboard = findBaseBillboard()
+	if billboard then
+		local baseModel = billboard.Parent
+		if baseModel then
+			local parentModel = baseModel.Parent
+			if parentModel and (parentModel:IsA("Model") or parentModel:IsA("Folder")) then
+				playerBaseModel = parentModel
+				playerBaseCached = true
+				return
+			end
+			if baseModel:IsA("Model") or baseModel:IsA("Folder") then
+				playerBaseModel = baseModel
+				playerBaseCached = true
+				return
+			end
+		end
+	end
+end
+
+local function findPlayerSpawner()
+	local fallbackHeight = humanoidRootPart.Position.Y
+	
+	if playerBaseModel then
+		for _, obj in ipairs(playerBaseModel:GetChildren()) do
+			if obj:IsA("Model") and (obj.Name == "Spawner" or obj.Name:lower():find("spawn")) then
+				local spawnerPart = obj.PrimaryPart or obj:FindFirstChildWhichIsA("BasePart")
+				if spawnerPart then
+					return spawnerPart.Position.Y
+				end
+			end
+		end
+	end
+	
+	return fallbackHeight
+end
+
+local function updateSpawnerHeight()
+	spawnerHeight = findPlayerSpawner()
+end
+
+local plotsCache = {}
+local plotsCacheTime = 0
+
+local function findAllPlots()
+	if tick() - plotsCacheTime < 60 and #plotsCache > 0 then
+		return plotsCache
+	end
+	
+	plotsCache = {}
+	
+	for _, obj in ipairs(workspace:GetDescendants()) do
+		if obj:IsA("Model") and (obj.Name:lower():find("plot") or obj.Name:lower():find("base")) then
+			for _, part in ipairs(obj:GetDescendants()) do
+				if part:IsA("BasePart") then
+					table.insert(plotsCache, part)
+				end
+			end
+		end
+	end
+	
+	plotsCacheTime = tick()
+	return plotsCache
+end
+
+local function isPetNearPlayerBase(petPart)
+	if not petPart or not playerBaseModel then return false end
+	
+	if petPart:IsDescendantOf(playerBaseModel) then
+		return true
+	end
+	
+	for _, basePart in ipairs(playerBaseModel:GetDescendants()) do
+		if basePart:IsA("BasePart") then
+			local distance = (basePart.Position - petPart.Position).Magnitude
+			if distance <= 15 then
+				return true
+			end
+		end
+	end
+	
+	return false
+end
+
+local function isPetNearAnyPlot(petPart)
+	if not petPart then return false end
+	
+	local allPlots = findAllPlots()
+	
+	for _, plotPart in ipairs(allPlots) do
+		local distance = (plotPart.Position - petPart.Position).Magnitude
+		if distance <= 23 then
+			return true
+		end
+	end
+	
+	return false
+end
+
+task.spawn(function()
+	findPlayerBase()
+	updateSpawnerHeight()
+	
+	while true do
+		task.wait(30)
+		if playerBaseCached then
+			updateSpawnerHeight()
+		else
+			findPlayerBase()
+		end
+	end
+end)
+
+local function findAllPetsInDebris()
+	local results = {}
+	
+	local debrisFolder = workspace:FindFirstChild("Debris")
+	if not debrisFolder then
+		return results
+	end
+	
+	for _, obj in ipairs(debrisFolder:GetChildren()) do
+		if obj:IsA("BasePart") then
+			local displayNameLabel = nil
+			local generationLabel = nil
+			
+			for _, child in ipairs(obj:GetChildren()) do
+				if child:IsA("BillboardGui") or child:IsA("SurfaceGui") then
+					for _, label in ipairs(child:GetChildren()) do
+						if label:IsA("TextLabel") then
+							local labelName = label.Name
+							if labelName == "DisplayName" then
+								displayNameLabel = label
+							elseif labelName == "Generation" then
+								generationLabel = label
+							end
+						end
+					end
+				end
+			end
+			
+			if displayNameLabel and generationLabel then
+				local displayName = displayNameLabel.Text or "Unknown"
+				local generation = generationLabel.Text or "0"
+				local value = parseMoney(generation)
+				
+				if not isPetNearPlayerBase(obj) and isPetNearAnyPlot(obj) and obj.Position.Y <= 10 then
+					table.insert(results, {
+						part = obj,
+						displayName = displayName,
+						generation = generation,
+						value = value
+					})
+				end
+			end
+		end
+	end
+	
+	return results
+end
+
+local function updateTargetDisplay()
+	local targetPet = selectedPetModel
+	
+	if targetPet and detectedPets[targetPet] then
+		local petData = detectedPets[targetPet]
+		targetLabel.Text = petData.name .. " - " .. formatMoney(petData.value)
+		targetLabel.TextColor3 = Color3.fromRGB(170, 130, 255)
+		return
+	end
+	
+	if bestPetModel and detectedPets[bestPetModel] then
+		local petData = detectedPets[bestPetModel]
+		targetLabel.Text = petData.name .. " - " .. formatMoney(petData.value)
+		targetLabel.TextColor3 = Color3.fromRGB(85, 255, 127)
+		return
+	end
+	
+	targetLabel.Text = "None Selected"
+	targetLabel.TextColor3 = Color3.fromRGB(150, 150, 155)
+end
+
+local function updatePetListGUI(petList)
+	for _, child in ipairs(scrollFrame:GetChildren()) do
+		if child:IsA("TextButton") then
+			child:Destroy()
+		end
+	end
+	
+	table.sort(petList, function(a, b)
+		return a.value > b.value
+	end)
+	
+	for i, petData in ipairs(petList) do
+		local entry = Instance.new("TextButton")
+		entry.Name = "PetEntry_" .. i
+		entry.Size = UDim2.new(1, -10, 0, isMobile and 28 or 35)
+		entry.BackgroundColor3 = i % 2 == 0 and Color3.fromRGB(10, 10, 10) or Color3.fromRGB(5, 5, 5)
+		entry.BorderSizePixel = 0
+		entry.LayoutOrder = i
+		entry.AutoButtonColor = false
+		entry.Text = ""
+		entry.Parent = scrollFrame
+		
+		local isTarget = (selectedPetModel == petData.part) or (not selectedPetModel and bestPetModel == petData.part)
+		
+		if isTarget then
+			entry.BackgroundColor3 = Color3.fromRGB(30, 30, 30)
+		end
+		
+		local entryCorner = Instance.new("UICorner")
+		entryCorner.CornerRadius = UDim.new(0, 4)
+		entryCorner.Parent = entry
+		
+		local rankLabel = Instance.new("TextLabel")
+		rankLabel.Size = UDim2.new(0, isMobile and 20 or 25, 1, 0)
+		rankLabel.Position = UDim2.new(0, 5, 0, 0)
+		rankLabel.BackgroundTransparency = 1
+		rankLabel.Text = "#" .. i
+		rankLabel.TextColor3 = Color3.fromRGB(150, 150, 155)
+		rankLabel.TextSize = isMobile and 10 or 12
+		rankLabel.Font = Enum.Font.GothamBold
+		rankLabel.TextXAlignment = Enum.TextXAlignment.Left
+		rankLabel.Parent = entry
+		
+		local nameLabel = Instance.new("TextLabel")
+		nameLabel.Size = UDim2.new(0.5, isMobile and -28 or -35, 1, 0)
+		nameLabel.Position = UDim2.new(0, isMobile and 25 or 30, 0, 0)
+		nameLabel.BackgroundTransparency = 1
+		nameLabel.Text = petData.displayName
+		nameLabel.TextColor3 = Color3.fromRGB(255, 255, 255)
+		nameLabel.TextSize = isMobile and 9 or 11
+		nameLabel.Font = Enum.Font.Gotham
+		nameLabel.TextXAlignment = Enum.TextXAlignment.Left
+		nameLabel.TextTruncate = Enum.TextTruncate.AtEnd
+		nameLabel.Parent = entry
+		
+		local valueLabel = Instance.new("TextLabel")
+		valueLabel.Size = UDim2.new(0.5, -5, 1, 0)
+		valueLabel.Position = UDim2.new(0.5, 0, 0, 0)
+		valueLabel.BackgroundTransparency = 1
+		valueLabel.Text = formatMoney(petData.value)
+		valueLabel.TextColor3 = i == 1 and Color3.fromRGB(85, 255, 127) or Color3.fromRGB(255, 215, 85)
+		valueLabel.TextSize = isMobile and 9 or 11
+		valueLabel.Font = Enum.Font.GothamBold
+		valueLabel.TextXAlignment = Enum.TextXAlignment.Right
+		valueLabel.Parent = entry
+		
+		entry.MouseButton1Click:Connect(function()
+			selectedPetModel = petData.part
+			updateTargetDisplay()
+			updatePetListGUI(petList)
+		end)
+		
+		entry.MouseEnter:Connect(function()
+			if not isTarget then
+				entry.BackgroundColor3 = Color3.fromRGB(25, 25, 25)
+			end
+		end)
+		
+		entry.MouseLeave:Connect(function()
+			if not isTarget then
+				entry.BackgroundColor3 = i % 2 == 0 and Color3.fromRGB(10, 10, 10) or Color3.fromRGB(5, 5, 5)
+			end
+		end)
+	end
+	
+	local contentSize = listLayout.AbsoluteContentSize
+	scrollFrame.CanvasSize = UDim2.new(0, 0, 0, contentSize.Y + 10)
+end
+
+local function updateBestPet()
+	detectedPets = {}
+	local allPets = findAllPetsInDebris()
+	
+	local bestValue = -math.huge
+	bestPetModel = nil
+	
+	for _, petData in ipairs(allPets) do
+		detectedPets[petData.part] = {
+			name = petData.displayName,
+			value = petData.value,
+			part = petData.part
+		}
+		
+		if petData.value > bestValue then
+			bestValue = petData.value
+			bestPetModel = petData.part
+		end
+	end
+	
+	updatePetListGUI(allPets)
+	updateTargetDisplay()
+end
+
+task.spawn(function()
+	while true do
+		updateBestPet()
+		task.wait(3)
+	end
+end)
+
+local function clearWaypoints()
+	for _, waypoint in ipairs(waypoints) do
+		if waypoint.marker then
+			waypoint.marker:Destroy()
+		end
+	end
+	waypoints = {}
+end
+
+local function createPathToPet()
+	local targetPet = selectedPetModel or bestPetModel
+	
+	if not targetPet then
+		return false, "No target selected!"
+	end
+	
+	local targetPart = targetPet
+	if not targetPart then
+		return false, "Can't find pet location!"
+	end
+	
+	clearWaypoints()
+	
+	local startPos = humanoidRootPart.Position
+	local endPos = targetPart.Position
+	
+	table.insert(waypoints, {position = startPos + Vector3.new(0, 3, 0), marker = nil})
+	
+	local hasObstacle, obstaclePos, obstacleDistance = checkObstacleAbove(startPos, 50)
+	
+	if hasObstacle then
+		local greenPart1 = findClosestGreenPart(startPos)
+		if greenPart1 then
+			local elevatedPos = greenPart1.Position + Vector3.new(0, math.min(9, greenPart1.Size.Y/2 + 5), 0)
+			table.insert(waypoints, {position = elevatedPos, marker = nil})
+		end
+	end
+	
+	local greenPart2 = findClosestGreenPart(endPos)
+	if greenPart2 then
+		local elevatedPos = greenPart2.Position + Vector3.new(0, math.min(9, greenPart2.Size.Y/2 + 5), 0)
+		table.insert(waypoints, {position = elevatedPos, marker = nil})
+	end
+	
+	local finalPos = Vector3.new(endPos.X, 4, endPos.Z)
+	table.insert(waypoints, {position = finalPos, marker = nil})
+	
+	return true, string.format("%d waypoints created", #waypoints)
+end
+
+local function doTeleport()
+	if isPlaying then return end
+	
+	local success, message = createPathToPet()
+	
+	if success then
+		task.spawn(function()
+			for _, plr in ipairs(Players:GetPlayers()) do
+				if plr ~= player then
+					block(plr)
+					break
+				end
+			end
+		end)
+		isPlaying = true
+		tpButton.BackgroundColor3 = Color3.fromRGB(30, 30, 30)
+		tpButton.Text = isMobile and "TPing..." or "Teleporting..."
+		
+		local backpack = player:FindFirstChild("Backpack")
+		if backpack then
+			local carpet = backpack:FindFirstChild("Flying Carpet")
+			if carpet and character then
+				local humanoid = character:FindFirstChild("Humanoid")
+				if humanoid then
+					humanoid:EquipTool(carpet)
+				end
+			end
+		end
+		
+		crunchBody()
+		
+		for i, waypoint in ipairs(waypoints) do
+			if waypoint and waypoint.position then
+				local humanoid = character:FindFirstChild("Humanoid")
+				if humanoid then
+					local maxHealth = humanoid.MaxHealth
+					local currentHealth = humanoid.Health
+					
+					humanoid:SetStateEnabled(Enum.HumanoidStateType.FallingDown, false)
+					humanoid:SetStateEnabled(Enum.HumanoidStateType.Ragdoll, false)
+					
+					humanoidRootPart.CFrame = CFrame.new(waypoint.position)
+					
+					if humanoid.Health < currentHealth then
+						humanoid.Health = currentHealth
+					end
+				else
+					humanoidRootPart.CFrame = CFrame.new(waypoint.position)
+				end
+				
+				if i == #waypoints then
+					restoreBody()
+				end
+				
+				task.wait(0.1)
+			end
+		end
+		
+		restoreBody()
+		
+		task.wait(0.1)
+		local humanoid = character:FindFirstChild("Humanoid")
+		if humanoid then
+			humanoid:SetStateEnabled(Enum.HumanoidStateType.FallingDown, true)
+			humanoid:SetStateEnabled(Enum.HumanoidStateType.Ragdoll, true)
+		end
+		
+		isPlaying = false
+		tpButton.BackgroundColor3 = Color3.fromRGB(20, 20, 20)
+		tpButton.Text = isMobile and "Teleport (F)" or "Teleport to Target (F)"
+		clearWaypoints()
+	end
+end
+
+tpButton.MouseButton1Click:Connect(function()
+	doTeleport()
+end)
+
+tpButton.MouseEnter:Connect(function()
+	if not isPlaying then
+		tpButton.BackgroundColor3 = Color3.fromRGB(100, 190, 255)
+	end
+end)
+
+tpButton.MouseLeave:Connect(function()
+	if not isPlaying then
+		tpButton.BackgroundColor3 = Color3.fromRGB(85, 170, 255)
+	end
+end)
+
+UserInputService.InputBegan:Connect(function(input, gameProcessed)
+	if gameProcessed then return end
+	
+	local focusedTextBox = UserInputService:GetFocusedTextBox()
+	if focusedTextBox then return end
+	
+	if input.KeyCode == Enum.KeyCode.F then
+		doTeleport()
+	end
+end)
+
+-- ============================================================
+-- AUTO STEAL LOGIC (ADDED)
+-- ============================================================
+
+local function isMyBase(plotName)
+	local plot = workspace.Plots:FindFirstChild(plotName)
+	if not plot then return false end
+	
+	local sign = plot:FindFirstChild("PlotSign")
+	if sign then
+		local yourBase = sign:FindFirstChild("YourBase")
+		if yourBase and yourBase:IsA("BillboardGui") then
+			return yourBase.Enabled == true
+		end
+	end
+	return false
+end
+
+local function scanSinglePlot(plot)
+	if not plot or not plot:IsA("Model") then return end
+	-- Skip check removed to allow grabbing your own items
+	
+	local podiums = plot:FindFirstChild("AnimalPodiums")
+	if not podiums then return end
+	
+	for _, podium in ipairs(podiums:GetChildren()) do
+		if podium:IsA("Model") and podium:FindFirstChild("Base") then
+			table.insert(allAnimalsCache, {
+				plot = plot.Name,
+				slot = podium.Name,
+				worldPosition = podium:GetPivot().Position,
+				uid = plot.Name .. "_" .. podium.Name,
+			})
+		end
+	end
+end
+
+local function initializeScanner()
+	task.wait(2)
+	
+	local plots = workspace:WaitForChild("Plots", 10)
+	if not plots then return end
+	
+	for _, plot in ipairs(plots:GetChildren()) do
+		if plot:IsA("Model") then
+			scanSinglePlot(plot)
+		end
+	end
+	
+	task.spawn(function()
+		while task.wait(5) do
+			allAnimalsCache = {}
+			for _, plot in ipairs(plots:GetChildren()) do
+				if plot:IsA("Model") then
+					scanSinglePlot(plot)
+				end
+			end
+		end
+	end)
+end
+
+local function findProximityPromptForAnimal(animalData)
+	if not animalData then return nil end
+	
+	local cachedPrompt = PromptMemoryCache[animalData.uid]
+	if cachedPrompt and cachedPrompt.Parent then
+		return cachedPrompt
+	end
+	
+	local plot = workspace.Plots:FindFirstChild(animalData.plot)
+	if not plot then return nil end
+	
+	local podiums = plot:FindFirstChild("AnimalPodiums")
+	if not podiums then return nil end
+	
+	local podium = podiums:FindFirstChild(animalData.slot)
+	if not podium then return nil end
+	
+	local base = podium:FindFirstChild("Base")
+	if not base then return nil end
+	
+	local spawn = base:FindFirstChild("Spawn")
+	if not spawn then return nil end
+	
+	local attach = spawn:FindFirstChild("PromptAttachment")
+	if not attach then return nil end
+	
+	for _, p in ipairs(attach:GetChildren()) do
+		if p:IsA("ProximityPrompt") then
+			PromptMemoryCache[animalData.uid] = p
+			return p
+		end
+	end
+	return nil
+end
+
+local function getNearestAnimal()
+	if not humanoidRootPart then return nil end
+	
+	local nearest = nil
+	local minDist = math.huge
+	
+	for _, animalData in ipairs(allAnimalsCache) do
+		if animalData.worldPosition then
+			local dist = (humanoidRootPart.Position - animalData.worldPosition).Magnitude
+			if dist < minDist and dist <= InstaSteal.Radius then
+				minDist = dist
+				nearest = animalData
+			end
+		end
+	end
+	return nearest
+end
+
+local function buildStealCallbacks(prompt)
+	if InternalStealCache[prompt] then return end
+	
+	local data = {
+		holdCallbacks = {},
+		triggerCallbacks = {},
+		ready = true,
+	}
+	
+	local ok1, conns1 = pcall(getconnections, prompt.PromptButtonHoldBegan)
+	if ok1 and type(conns1) == "table" then
+		for _, conn in ipairs(conns1) do
+			if type(conn.Function) == "function" then
+				table.insert(data.holdCallbacks, conn.Function)
+			end
+		end
+	end
+	
+	local ok2, conns2 = pcall(getconnections, prompt.Triggered)
+	if ok2 and type(conns2) == "table" then
+		for _, conn in ipairs(conns2) do
+			if type(conn.Function) == "function" then
+				table.insert(data.triggerCallbacks, conn.Function)
+			end
+		end
+	end
+	
+	if (#data.holdCallbacks > 0) or (#data.triggerCallbacks > 0) then
+		InternalStealCache[prompt] = data
+	end
+end
+
+local function executeInternalStealAsync(prompt)
+	local data = InternalStealCache[prompt]
+	if not data or not data.ready then return false end
+	
+	data.ready = false
+	IsStealing = true
+	
+	task.spawn(function()
+		if #data.holdCallbacks > 0 then
+			for _, fn in ipairs(data.holdCallbacks) do
+				task.spawn(fn)
+			end
+		end
+		
+		task.wait(0.2)
+		
+		if #data.triggerCallbacks > 0 then
+			for _, fn in ipairs(data.triggerCallbacks) do
+				task.spawn(fn)
+			end
+		end
+		
+		task.wait(0.01)
+		data.ready = true
+		task.wait(0.1)
+		IsStealing = false
+	end)
+	return true
+end
+
+local function attemptSteal(prompt)
+	if not prompt or not prompt.Parent then return false end
+	buildStealCallbacks(prompt)
+	if not InternalStealCache[prompt] then return false end
+	return executeInternalStealAsync(prompt)
+end
+
+local function autoStealLoop()
+	if InstaSteal.Connection then InstaSteal.Connection:Disconnect() end
+	InstaSteal.Connection = RunService.Heartbeat:Connect(function()
+		if IsStealing then return end
+		local targetAnimal = getNearestAnimal()
+		if not targetAnimal then return end
+		local prompt = PromptMemoryCache[targetAnimal.uid]
+		if not prompt or not prompt.Parent then
+			prompt = findProximityPromptForAnimal(targetAnimal)
+		end
+		if prompt then
+			attemptSteal(prompt)
+		end
+	end)
+end
+
+player.CharacterAdded:Connect(function(newCharacter)
+	character = newCharacter
+	humanoidRootPart = character:WaitForChild("HumanoidRootPart")
+	updateSpawnerHeight()
+	originalSizes = {}
+end)
+-- Start Auto Steal
+initializeScanner()
+autoStealLoop()
